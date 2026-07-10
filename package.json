@@ -1,0 +1,33 @@
+{
+  "name": "devlog-cli",
+  "version": "2.2.0",
+  "description": "Interactive developer checklist & worklog generator. Enter your name and tasks, get a clean PDF titled \"Surname, Firstname - Date\". A simple plan-before / record-after workflow for standups and sprints.",
+  "keywords": [
+    "checklist",
+    "worklog",
+    "standup",
+    "sprint",
+    "pdf",
+    "productivity",
+    "developer-tools",
+    "cli"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "devlog": "bin/devlog.js"
+  },
+  "files": [
+    "bin/",
+    "lib/"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "scripts": {
+    "test": "node bin/devlog.js --help"
+  },
+  "dependencies": {
+    "pdfkit": "^0.15.0"
+  }
+}
