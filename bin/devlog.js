@@ -379,6 +379,59 @@ function normalizeOverall(input) {
   return "";
 }
 
+// Sections the caller left empty that the data can answer for itself. A section
+// is only ever filled from facts already in the document — the statuses above
+// it, or the repo it was generated in. Nothing here invents anything; a section
+// with no honest answer stays empty and the renderer drops it.
+function prefillWorklog(payload, groups, summary, ctx) {
+  const items = groups.flatMap((g) => g.items);
+  const out = {
+    notCompleted: normalizeReasons(payload.notCompleted),
+    blockers: normalizeReasons(payload.blockers),
+    nextPriorities: normalizeReasons(payload.nextPriorities),
+    overallStatus: normalizeOverall(payload.overallStatus),
+    notes: normalizeBullets(payload.notes),
+  };
+
+  // Every Not Done task, with the evidence as its reason. This section is just
+  // a re-cut of section 1, so leaving it blank while section 1 lists failures
+  // would be a contradiction.
+  if (!out.notCompleted.length) {
+    out.notCompleted = items
+      .filter((i) => i.status === "Not Done")
+      .map((i) => ({ task: i.task, reason: i.evidence }));
+  }
+
+  // Partial work leads, because it is closest to done; then what never started.
+  if (!out.nextPriorities.length) {
+    out.nextPriorities = [
+      ...items.filter((i) => i.status === "Partial"),
+      ...items.filter((i) => i.status === "Not Done"),
+    ].slice(0, 5).map((i) => ({ task: i.task, reason: "" }));
+  }
+
+  // A dirty tree is the one blocker devlog can see for itself.
+  if (!out.blockers.length && ctx.repo && ctx.changes > 0) {
+    out.blockers = [{
+      task: `${ctx.changes} uncommitted change${ctx.changes === 1 ? "" : "s"} in the working tree`,
+      reason: "Not in the record, and not reviewable until committed.",
+    }];
+  }
+
+  // Derived from the counts, not guessed. Partial counts half, as in the summary.
+  if (!out.overallStatus && summary) {
+    out.overallStatus = summary.progress >= 90 ? "On Schedule"
+      : summary.progress >= 60 ? "Slight Delay"
+      : "Delayed";
+  }
+
+  if (!out.notes.length && ctx.repo && ctx.branch) {
+    out.notes = [`Work done on branch ${ctx.branch}.`];
+  }
+
+  return out;
+}
+
 // Dump everything devlog knows about this repo, so a caller can propose tasks.
 // `--date` reads the cached checklist for an earlier day, which is how a
 // worklog gets rebuilt after the fact.
@@ -505,6 +558,8 @@ async function runJsonDocument(kind, args) {
       : (ctx.repo ? commitLines(ctx) : []);
     const checklistCompletion = normalizeCompletion(payload.checklistCompletion);
     const additionalTasks = normalizeReasons(payload.additionalTasks);
+    const summary = summarize(checklistCompletion, additionalTasks);
+    const filled = prefillWorklog(payload, checklistCompletion, summary, ctx);
     await renderWorklog({
       ...common,
       commits,
@@ -512,16 +567,33 @@ async function runJsonDocument(kind, args) {
       checklistCompletion,
       checklistSource: String(payload.checklistSource || "").trim(),
       additionalTasks,
-      summary: summarize(checklistCompletion, additionalTasks),
-      notCompleted: normalizeReasons(payload.notCompleted),
-      blockers: normalizeReasons(payload.blockers),
-      nextPriorities: normalizeReasons(payload.nextPriorities),
-      overallStatus: normalizeOverall(payload.overallStatus),
+      summary,
+      ...filled,
     }, full);
+    // Which numbered sections actually made it onto the page, in order.
+    const ALL = ["Checklist Completion", "Additional Tasks Completed", "Summary of Work Completed",
+      "Tasks Not Completed", "Blockers", "Next Priorities", "Overall Status", "Notes"];
+    const withContent = [
+      checklistCompletion.length && ALL[0],
+      additionalTasks.length && ALL[1],
+      summary && ALL[2],
+      filled.notCompleted.length && ALL[3],
+      filled.blockers.length && ALL[4],
+      filled.nextPriorities.length && ALL[5],
+      filled.overallStatus && ALL[6],
+      filled.notes.length && ALL[7],
+    ].filter(Boolean);
+    // With nothing to say anywhere, the renderer falls back to the blank form
+    // and prints every section as ruled lines. Report what is on the page.
+    const isBlank = !commits.length && !withContent.length;
+    const printed = isBlank ? ALL : withContent;
     emit({
       ok: true, kind, path: outPath, absolutePath: full, title,
       commits: commits.length,
       checklistTasks: checklistCompletion.reduce((n, g) => n + g.items.length, 0),
+      blankForm: isBlank,
+      sections: printed,
+      omitted: ALL.filter((t) => !printed.includes(t)),
     });
   }
 }
