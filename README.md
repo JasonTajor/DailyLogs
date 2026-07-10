@@ -1,14 +1,61 @@
 # devlog
 
-> An interactive CLI for developer **checklists** and **worklogs**. Answer a few prompts, get a clean **PDF** titled `Surname, Firstname - Date`. Plan before you work, record after.
+> Developer **checklists** and **worklogs** as clean **PDFs** titled `Surname, Firstname - Date`. Plan before you work, record after. Use it as a **Claude Code plugin** or as a standalone CLI.
 
 ```bash
-devlog checklist
+devlog checklist          # in your terminal
+/devlog:checklist         # inside Claude Code
 ```
 
 You're asked for your name and position **once**. It's saved, so from then on
 `devlog checklist` and `devlog worklog` go straight to the work — no repeating
 yourself. Run it inside a git repo and it reads your project automatically.
+
+---
+
+## Use it inside Claude Code
+
+devlog ships as a Claude Code plugin. Add the marketplace, install it, and the
+commands are available in every project:
+
+```
+/plugin marketplace add JasonTajor/DailyLogs
+/plugin install devlog@devlog
+```
+
+That's it — no `npm install`, no global binary. The plugin fetches its own
+dependency the first time you run a command.
+
+| Command | What it does |
+|---------|--------------|
+| `/devlog:checklist` | Reads your repo, **drafts your tasks for you**, asks you to confirm, then writes the PDF |
+| `/devlog:worklog` | Collects today's commits and your notes into a worklog PDF |
+| `/devlog:setup` | Saves your name and position |
+| `/devlog:whoami` | Shows the saved profile |
+
+The difference from the bare CLI is the drafting. The CLI *suggests* raw tasks
+from git (`Address TODO: handle token refresh (auth.js:42)`); Claude reads the
+actual code around them and proposes the real task
+(`Implement the token refresh flow in auth.js`), drops the noise, and shows you
+the plan before anything is written.
+
+```
+> /devlog:checklist finish the OAuth token refresh
+
+  Tasks
+  1. Implement the token refresh flow in auth.js       High
+  2. Add tests covering token expiry and refresh fail  Medium
+  3. Remove or commit wip.js before opening a PR       Low
+
+  Goals: OAuth login works end-to-end against a real token expiry
+  Does this look right?
+
+> yes
+
+  ✓ Doe, John - 2026-07-10 - Checklist.pdf — 3 tasks
+```
+
+Nothing is generated until you say so.
 
 ---
 
@@ -71,7 +118,14 @@ devlog worklog --name "Cruz, Maria" --position "QA Engineer"
 
 ## Install
 
-Run instantly, no install:
+**As a Claude Code plugin** — the commands appear in every project:
+
+```
+/plugin marketplace add JasonTajor/DailyLogs
+/plugin install devlog@devlog
+```
+
+**As a CLI**, run instantly with no install:
 
 ```bash
 npx devlog-cli checklist
@@ -83,7 +137,8 @@ Or install globally so `devlog` is a command everywhere:
 npm install -g devlog-cli
 ```
 
-Requires Node.js 16+.
+Requires Node.js 16+. The two install paths are independent — you can use
+either or both.
 
 ---
 
@@ -99,6 +154,7 @@ devlog <command> [options]
 | `worklog` | Record after you work — a structured PDF to fill in |
 | `setup` | Enter or replace your saved name and position |
 | `whoami` | Show your saved profile |
+| `context` | Print this repo's git context and suggested tasks as JSON |
 | `help` | Show help |
 
 | Option | Description |
@@ -159,6 +215,47 @@ A single-page (or two) A4 PDF with:
 The **worklog** PDF has the full nine-section structure (checklist completion,
 additional tasks, summary, blockers, next priorities, time spent, status, notes)
 with ruled lines to complete at the end of your session.
+
+---
+
+## Scripting it (JSON in, JSON out)
+
+Add `--json` to any command and devlog stops asking questions. It takes a JSON
+payload and prints a JSON result — this is how the Claude Code plugin drives it,
+and it works just as well from a shell script or CI.
+
+```bash
+devlog context                                    # git context + suggestions
+devlog setup --json '{"surname":"Doe","firstname":"John"}'
+devlog checklist --json @plan.json                # from a file
+devlog worklog  --json - < plan.json              # from stdin
+```
+
+The payload can be inline JSON, `@a-file.json`, or `-` for stdin.
+
+```jsonc
+// checklist payload — only "tasks" is required
+{
+  "project": "acme-app",
+  "sprint": "Sprint 4",
+  "tasks": [
+    { "task": "Implement the token refresh flow", "priority": "High" },
+    "A bare string works too — it defaults to Medium"
+  ],
+  "goals": ["Green build on main"],
+  "deliverables": ["Working OAuth login"],
+  "notes": ["Pairing with Sam after lunch"],
+  "out": "./sprint-4",
+  "force": false
+}
+```
+
+A worklog takes the same shape minus `tasks`/`goals`/`deliverables`; omit
+`commits` and it collects them from git itself.
+
+Success prints `{ "ok": true, "path": "…", "title": "…" }` and exits `0`.
+Any failure prints `{ "ok": false, "error": "…" }` and exits `1`, so
+`||` and `set -e` behave the way you'd expect.
 
 ---
 

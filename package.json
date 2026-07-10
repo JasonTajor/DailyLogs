@@ -1,6 +1,6 @@
 {
   "name": "devlog-cli",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Interactive developer checklist & worklog generator. Enter your name and tasks, get a clean PDF titled \"Surname, Firstname - Date\". A simple plan-before / record-after workflow for standups and sprints.",
   "keywords": [
     "checklist",
@@ -10,16 +10,24 @@
     "pdf",
     "productivity",
     "developer-tools",
-    "cli"
+    "cli",
+    "claude-code",
+    "claude-code-plugin"
   ],
   "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JasonTajor/DailyLogs.git"
+  },
+  "homepage": "https://github.com/JasonTajor/DailyLogs#readme",
   "bin": {
     "devlog": "bin/devlog.js"
   },
   "files": [
     "bin/",
-    "lib/"
+    "lib/",
+    "scripts/"
   ],
   "engines": {
     "node": ">=16"

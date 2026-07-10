@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import readline from "node:readline";
@@ -84,6 +84,23 @@ async function runSetup(rl, { silent } = {}) {
   return cfg;
 }
 
+// One-off overrides that never touch the saved profile.
+function applyOverrides(cfg, { name, position } = {}) {
+  let out = { ...(cfg || {}) };
+  if (name && name !== true) {
+    const dev = name.toString().trim();
+    if (dev.includes(",")) {
+      const [l, ...r] = dev.split(",");
+      out = { ...out, surname: l.trim(), firstname: r.join(",").trim() };
+    } else {
+      const parts = dev.split(/\s+/); const last = parts.pop();
+      out = { ...out, surname: last, firstname: parts.join(" ") || last };
+    }
+  }
+  if (position && position !== true) out = { ...out, position };
+  return out;
+}
+
 // Return a header from saved config, running setup the first time only.
 async function resolveProfile(rl, args) {
   if (args.reset) return await runSetup(rl);
@@ -92,18 +109,7 @@ async function resolveProfile(rl, args) {
     log(`${C.yellow}No profile found yet — let's set one up.${C.reset}`);
     cfg = await runSetup(rl);
   }
-  // allow one-off overrides without touching the saved profile
-  if (args.name && args.name !== true) {
-    const dev = args.name.toString().trim();
-    if (dev.includes(",")) {
-      const [l, ...r] = dev.split(","); cfg = { ...cfg, surname: l.trim(), firstname: r.join(",").trim() };
-    } else {
-      const parts = dev.split(/\s+/); const last = parts.pop();
-      cfg = { ...cfg, surname: last, firstname: parts.join(" ") || last };
-    }
-  }
-  if (args.position && args.position !== true) cfg = { ...cfg, position: args.position };
-  return cfg;
+  return applyOverrides(cfg, { name: args.name, position: args.position });
 }
 
 async function collectMeta(rl, defaults = {}) {
@@ -261,6 +267,148 @@ async function runWhoami() {
   log(`${C.dim}Saved at ${configPath()}. Change it with ${C.reset}${C.cyan}devlog setup${C.reset}${C.dim} or ${C.reset}${C.cyan}--reset${C.reset}${C.dim}.${C.reset}`);
 }
 
+// ---- non-interactive mode -------------------------------------------------
+// Lets an agent or a script drive devlog without a TTY: one JSON payload in,
+// one JSON result out. The interactive flow above is untouched.
+
+function emit(obj) { log(JSON.stringify(obj, null, 2)); }
+
+function fail(message, extra = {}) {
+  emit({ ok: false, error: message, ...extra });
+  process.exit(1);
+}
+
+// Accepts inline JSON, "@path/to/file.json", or "-" for stdin.
+function readPayload(value) {
+  if (value == null || value === true || value === "") return {};
+  const raw = value.toString();
+  let text;
+  try {
+    if (raw === "-") text = readFileSync(0, "utf8");
+    else if (raw.startsWith("@")) text = readFileSync(raw.slice(1), "utf8");
+    else text = raw;
+  } catch (e) {
+    fail(`Could not read JSON payload: ${e.message}`);
+  }
+  text = text.trim();
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      fail("JSON payload must be an object.");
+    }
+    return parsed;
+  } catch (e) {
+    if (e.message.startsWith("JSON payload")) throw e;
+    fail(`Could not parse JSON payload: ${e.message}`);
+  }
+}
+
+function normalizeTasks(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((t) => (typeof t === "string" ? { task: t } : t))
+    .filter((t) => t && t.task)
+    .map((t) => ({ task: String(t.task).trim(), priority: normalizePriority(t.priority) }))
+    .filter((t) => t.task);
+}
+
+function normalizeBullets(list) {
+  return (Array.isArray(list) ? list : []).map((s) => String(s).trim()).filter(Boolean);
+}
+
+// Dump everything devlog knows about this repo, so a caller can propose tasks.
+function runContext() {
+  const cfg = loadConfig();
+  const ctx = gatherContext(process.cwd());
+  emit({
+    ok: true,
+    date: today(),
+    cwd: process.cwd(),
+    profile: hasProfile(cfg) ? profileHeader(cfg) : null,
+    repo: !!ctx.repo,
+    project: ctx.repo ? ctx.name : "",
+    branch: ctx.repo ? ctx.branch : "",
+    uncommittedChanges: ctx.repo ? ctx.changes : 0,
+    branches: ctx.repo ? ctx.branches : [],
+    todos: ctx.repo ? ctx.todos : [],
+    commits: ctx.repo ? commitLines(ctx) : [],
+    commitsAreToday: ctx.repo ? !!ctx.commitsAreToday : false,
+    suggestions: buildSuggestions(ctx),
+  });
+}
+
+function runJsonSetup(args) {
+  const payload = readPayload(args.json);
+  const cfg = applyOverrides(loadConfig(), { name: payload.name, position: payload.position });
+  const surname = (payload.surname || cfg.surname || "").trim();
+  const firstname = (payload.firstname || cfg.firstname || "").trim();
+  const position = (payload.position ?? cfg.position ?? "").trim();
+  if (!surname || !firstname) {
+    fail('Setup needs "surname" and "firstname" (or "name": "Doe, John").');
+  }
+  const saved = { surname, firstname, position };
+  emit({ ok: true, savedTo: saveConfig(saved), profile: profileHeader(saved) });
+}
+
+function runJsonWhoami() {
+  const cfg = loadConfig();
+  emit(hasProfile(cfg)
+    ? { ok: true, hasProfile: true, configPath: configPath(), profile: profileHeader(cfg) }
+    : { ok: true, hasProfile: false, configPath: configPath() });
+}
+
+async function runJsonDocument(kind, args) {
+  const payload = readPayload(args.json);
+  const cfg = applyOverrides(loadConfig(), {
+    name: payload.name ?? args.name,
+    position: payload.position ?? args.position,
+  });
+  if (!hasProfile(cfg)) {
+    fail('No saved profile. Run "devlog setup --json" first, or pass "name" in the payload.', { needsSetup: true });
+  }
+
+  const header = profileHeader(cfg);
+  const date = payload.date || today();
+  const noGit = payload.noGit ?? args["no-git"] ?? false;
+  const ctx = noGit ? { repo: false } : gatherContext(process.cwd());
+
+  const outPath = outputPath(header, date, kind, payload.out ?? args.out);
+  const force = payload.force ?? args.force ?? false;
+  const full = resolve(process.cwd(), outPath);
+  if (existsSync(full) && !force) {
+    fail(`${outPath} already exists. Pass "force": true to overwrite.`, { path: outPath, exists: true });
+  }
+
+  const common = {
+    ...header,
+    project: payload.project || (ctx.repo ? ctx.name : ""),
+    sprint: payload.sprint || "",
+    date,
+    notes: normalizeBullets(payload.notes),
+  };
+  const title = `${header.sortName} - ${date}`;
+
+  if (kind === "checklist") {
+    const tasks = normalizeTasks(payload.tasks);
+    if (!tasks.length) {
+      fail('A checklist needs at least one task: "tasks": [{ "task": "…", "priority": "High" }].');
+    }
+    await renderChecklist({
+      ...common,
+      tasks,
+      goals: normalizeBullets(payload.goals),
+      deliverables: normalizeBullets(payload.deliverables),
+    }, full);
+    emit({ ok: true, kind, path: outPath, absolutePath: full, title, tasks: tasks.length });
+  } else {
+    const commits = Array.isArray(payload.commits)
+      ? normalizeBullets(payload.commits)
+      : (ctx.repo ? commitLines(ctx) : []);
+    await renderWorklog({ ...common, commits, commitsAreToday: !!ctx.commitsAreToday }, full);
+    emit({ ok: true, kind, path: outPath, absolutePath: full, title, commits: commits.length });
+  }
+}
+
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -291,6 +439,7 @@ ${C.bold}COMMANDS${C.reset}
   ${C.cyan}worklog${C.reset}     Record after you work — get a PDF to fill in
   ${C.cyan}setup${C.reset}       Enter/replace your saved name and position
   ${C.cyan}whoami${C.reset}      Show the saved profile
+  ${C.cyan}context${C.reset}     Print this repo's git context + suggested tasks as JSON
   ${C.cyan}help${C.reset}        Show this help
 
 ${C.bold}PROJECT CONTEXT (git)${C.reset}
@@ -308,6 +457,22 @@ ${C.bold}OPTIONS${C.reset}
   --out <path>         Output .pdf file, or a folder to drop it in
   --force              Overwrite if the file already exists
 
+${C.bold}NON-INTERACTIVE (for agents, scripts, CI)${C.reset}
+  Add ${C.cyan}--json${C.reset} to any command and devlog stops asking questions: it takes a
+  JSON payload and prints a JSON result. This is how the Claude Code plugin
+  drives it. The payload can be inline, ${C.cyan}@a-file.json${C.reset}, or ${C.cyan}-${C.reset} for stdin.
+
+  devlog context
+  devlog whoami --json
+  devlog setup --json '{"surname":"Doe","firstname":"John","position":"Dev"}'
+  devlog checklist --json @plan.json
+  devlog worklog --json '{"sprint":"Sprint 4","notes":["Deploy blocked"]}'
+
+  Checklist payload keys: project, sprint, tasks[{task,priority}], goals[],
+  deliverables[], notes[], name, position, out, force, noGit, date
+  Worklog payload keys:   project, sprint, commits[], notes[], name, position,
+  out, force, noGit, date
+
 ${C.bold}EXAMPLES${C.reset}
   devlog setup
   devlog checklist
@@ -318,23 +483,31 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const cmd = (args._[0] || "").toLowerCase();
 
+  // Version first: `devlog --version` parses to an empty command, so checking
+  // help before it would swallow the flag and print the help text instead.
+  if (args.version || args.v || cmd === "version") { log("devlog 2.3.0"); return; }
   if (!cmd || cmd === "help" || args.help || args.h) { log(HELP); return; }
-  if (args.version || args.v) { log("devlog 2.2.0"); return; }
+
+  // `--json` switches any command to non-interactive JSON in / JSON out.
+  const json = "json" in args;
 
   try {
-    if (cmd === "checklist") await runChecklist(args);
-    else if (cmd === "worklog") await runWorklog(args);
+    if (cmd === "context") runContext();
+    else if (cmd === "checklist") json ? await runJsonDocument("checklist", args) : await runChecklist(args);
+    else if (cmd === "worklog") json ? await runJsonDocument("worklog", args) : await runWorklog(args);
     else if (cmd === "setup" || cmd === "init") {
+      if (json) { runJsonSetup(args); return; }
       const rl = makeRL();
       try { await runSetup(rl); } finally { rl.close(); }
     }
-    else if (cmd === "whoami" || cmd === "profile") await runWhoami();
+    else if (cmd === "whoami" || cmd === "profile") json ? runJsonWhoami() : await runWhoami();
     else {
       log(`${C.red}Unknown command:${C.reset} ${cmd}`);
       log(`Run ${C.cyan}devlog help${C.reset} to see available commands.`);
       process.exit(1);
     }
   } catch (err) {
+    if (json) fail(err.message);
     log(`\n${C.red}Error:${C.reset} ${err.message}`);
     process.exit(1);
   }

@@ -1,0 +1,21 @@
+{
+  "name": "devlog",
+  "displayName": "devlog",
+  "description": "Developer checklists and worklogs as clean PDFs, generated from your git history. Plan before you work, record after.",
+  "version": "2.3.0",
+  "author": {
+    "name": "Jason Tajor"
+  },
+  "homepage": "https://github.com/JasonTajor/DailyLogs#readme",
+  "repository": "https://github.com/JasonTajor/DailyLogs",
+  "license": "MIT",
+  "keywords": [
+    "checklist",
+    "worklog",
+    "standup",
+    "sprint",
+    "pdf",
+    "productivity",
+    "developer-tools"
+  ]
+}

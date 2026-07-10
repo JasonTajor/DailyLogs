@@ -1,0 +1,23 @@
+{
+  "name": "devlog",
+  "description": "Developer checklists and worklogs as PDFs, generated from your git history.",
+  "owner": {
+    "name": "Jason Tajor"
+  },
+  "plugins": [
+    {
+      "name": "devlog",
+      "source": "./",
+      "description": "Plan before you work, record after. Generates checklist and worklog PDFs from your git context.",
+      "version": "2.3.0",
+      "license": "MIT",
+      "keywords": [
+        "checklist",
+        "worklog",
+        "standup",
+        "sprint",
+        "pdf"
+      ]
+    }
+  ]
+}
