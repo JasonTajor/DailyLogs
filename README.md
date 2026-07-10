@@ -30,8 +30,13 @@ dependency the first time you run a command.
 |---------|--------------|
 | `/devlog:checklist` | Reads your repo, **drafts your tasks for you**, asks you to confirm, then writes the PDF |
 | `/devlog:worklog` | Collects today's commits and your notes into a worklog PDF |
-| `/devlog:setup` | Saves your name and position |
+| `/devlog:setup` | Saves your name and position, or replaces them later |
 | `/devlog:whoami` | Shows the saved profile |
+
+You don't have to run `/devlog:setup` first. The first time you run `checklist`
+or `worklog` without a saved profile, Claude asks for your name and position,
+saves them, and carries straight on to the PDF. It won't generate a document
+with no name on it.
 
 The difference from the bare CLI is the drafting. The CLI *suggests* raw tasks
 from git (`Address TODO: handle token refresh (auth.js:42)`); Claude reads the

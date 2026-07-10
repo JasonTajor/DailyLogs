@@ -6,6 +6,7 @@ import readline from "node:readline";
 import { renderChecklist, renderWorklog } from "../lib/pdf.js";
 import { loadConfig, saveConfig, hasProfile, profileHeader, configPath } from "../lib/config.js";
 import { gatherContext, buildSuggestions, commitLines } from "../lib/gitcontext.js";
+import { saveChecklist, loadChecklist, listChecklists, normalizeChecklistTasks } from "../lib/history.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -220,6 +221,7 @@ async function runChecklist(args) {
     const outPath = outputPath(header, date, "checklist", args.out);
     const full = guardExisting(outPath, args.force);
     await renderChecklist({ ...header, ...meta, date, tasks, goals, deliverables, notes }, full);
+    saveChecklist(date, meta.project, { tasks, goals, deliverables, notes, sprint: meta.sprint, source: outPath });
     log(`\n${C.green}✓ PDF created:${C.reset} ${C.bold}${outPath}${C.reset}`);
     log(`${C.dim}  ${tasks.length} task${tasks.length === 1 ? "" : "s"} · titled "${header.sortName} - ${date}"${C.reset}`);
   } finally { rl.close(); }
@@ -316,17 +318,83 @@ function normalizeBullets(list) {
   return (Array.isArray(list) ? list : []).map((s) => String(s).trim()).filter(Boolean);
 }
 
+function normalizeStatus(input) {
+  const s = (input || "").toString().trim().toLowerCase();
+  if (["completed", "complete", "done", "x"].includes(s)) return "Completed";
+  if (["partial", "partially done", "in progress", "wip", "~"].includes(s)) return "Partial";
+  return "Not Done";
+}
+
+// Section 1: groups of tasks with an outcome and the evidence for it.
+function normalizeCompletion(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((g) => ({
+      group: String(g.group || "").trim(),
+      items: (Array.isArray(g.items) ? g.items : [])
+        .map((i) => ({
+          task: String(i.task || "").trim(),
+          status: normalizeStatus(i.status),
+          evidence: String(i.evidence || "").trim(),
+        }))
+        .filter((i) => i.task),
+    }))
+    .filter((g) => g.items.length);
+}
+
+// Items that carry a reason: "not done, because…" / "blocked, because…".
+function normalizeReasons(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((i) => (typeof i === "string" ? { task: i, reason: "" } : i))
+    .map((i) => ({ task: String(i.task || "").trim(), reason: String(i.reason || "").trim() }))
+    .filter((i) => i.task);
+}
+
+// Counts are derived, never accepted from the caller — a summary that disagrees
+// with the table above it is worse than no summary.
+function summarize(groups, additional) {
+  const items = groups.flatMap((g) => g.items);
+  if (!items.length) return null;
+  const count = (s) => items.filter((i) => i.status === s).length;
+  const completed = count("Completed");
+  const partial = count("Partial");
+  const planned = items.length;
+  // Partial credit at half weight: a day of half-finished tasks should not read
+  // as either a rout or a triumph.
+  const progress = Math.round(((completed + partial * 0.5) / planned) * 100);
+  return {
+    planned,
+    completed,
+    partial,
+    notDone: count("Not Done"),
+    additional: additional.length,
+    progress,
+  };
+}
+
+function normalizeOverall(input) {
+  const s = (input || "").toString().trim().toLowerCase();
+  if (s.startsWith("on")) return "On Schedule";
+  if (s.startsWith("slight")) return "Slight Delay";
+  if (s.startsWith("delay")) return "Delayed";
+  return "";
+}
+
 // Dump everything devlog knows about this repo, so a caller can propose tasks.
-function runContext() {
+// `--date` reads the cached checklist for an earlier day, which is how a
+// worklog gets rebuilt after the fact.
+function runContext(args = {}) {
   const cfg = loadConfig();
   const ctx = gatherContext(process.cwd());
+  const date = (args.date && args.date !== true) ? String(args.date) : today();
+  const project = ctx.repo ? ctx.name : "";
+  const checklist = loadChecklist(date, project);
   emit({
     ok: true,
-    date: today(),
+    date,
     cwd: process.cwd(),
     profile: hasProfile(cfg) ? profileHeader(cfg) : null,
     repo: !!ctx.repo,
-    project: ctx.repo ? ctx.name : "",
+    project,
     branch: ctx.repo ? ctx.branch : "",
     uncommittedChanges: ctx.repo ? ctx.changes : 0,
     branches: ctx.repo ? ctx.branches : [],
@@ -334,7 +402,37 @@ function runContext() {
     commits: ctx.repo ? commitLines(ctx) : [],
     commitsAreToday: ctx.repo ? !!ctx.commitsAreToday : false,
     suggestions: buildSuggestions(ctx),
+    // null means: no plan was recorded for this day. The worklog cannot
+    // reconcile against nothing, so the caller must obtain one first.
+    checklist,
+    hasChecklist: !!checklist,
   });
+}
+
+// Store a checklist devlog did not generate — one the developer already wrote
+// elsewhere (a PDF, a doc, a ticket) — so the worklog can reconcile against it.
+function runImportChecklist(args) {
+  const payload = readPayload(args.json);
+  const ctx = gatherContext(process.cwd());
+  const date = payload.date || today();
+  const project = payload.project || (ctx.repo ? ctx.name : "");
+  const tasks = normalizeChecklistTasks(payload.tasks);
+  if (!tasks.length) {
+    fail('An imported checklist needs "tasks": ["…"] or [{ "group": "…", "items": ["…"] }].');
+  }
+  const path = saveChecklist(date, project, {
+    tasks,
+    goals: normalizeBullets(payload.goals),
+    deliverables: normalizeBullets(payload.deliverables),
+    notes: normalizeBullets(payload.notes),
+    sprint: payload.sprint || "",
+    source: payload.source || "imported",
+  });
+  emit({ ok: true, date, project, tasks: tasks.length, cachedAt: path });
+}
+
+function runHistory() {
+  emit({ ok: true, checklists: listChecklists() });
 }
 
 function runJsonSetup(args) {
@@ -393,19 +491,38 @@ async function runJsonDocument(kind, args) {
     if (!tasks.length) {
       fail('A checklist needs at least one task: "tasks": [{ "task": "…", "priority": "High" }].');
     }
-    await renderChecklist({
-      ...common,
-      tasks,
-      goals: normalizeBullets(payload.goals),
-      deliverables: normalizeBullets(payload.deliverables),
-    }, full);
-    emit({ ok: true, kind, path: outPath, absolutePath: full, title, tasks: tasks.length });
+    const goals = normalizeBullets(payload.goals);
+    const deliverables = normalizeBullets(payload.deliverables);
+    await renderChecklist({ ...common, tasks, goals, deliverables }, full);
+    // Cache the plan so this evening's worklog has something to reconcile against.
+    const cachedAt = saveChecklist(date, common.project, {
+      tasks, goals, deliverables, notes: common.notes, sprint: common.sprint, source: outPath,
+    });
+    emit({ ok: true, kind, path: outPath, absolutePath: full, title, tasks: tasks.length, cachedAt });
   } else {
     const commits = Array.isArray(payload.commits)
       ? normalizeBullets(payload.commits)
       : (ctx.repo ? commitLines(ctx) : []);
-    await renderWorklog({ ...common, commits, commitsAreToday: !!ctx.commitsAreToday }, full);
-    emit({ ok: true, kind, path: outPath, absolutePath: full, title, commits: commits.length });
+    const checklistCompletion = normalizeCompletion(payload.checklistCompletion);
+    const additionalTasks = normalizeReasons(payload.additionalTasks);
+    await renderWorklog({
+      ...common,
+      commits,
+      commitsAreToday: !!ctx.commitsAreToday,
+      checklistCompletion,
+      checklistSource: String(payload.checklistSource || "").trim(),
+      additionalTasks,
+      summary: summarize(checklistCompletion, additionalTasks),
+      notCompleted: normalizeReasons(payload.notCompleted),
+      blockers: normalizeReasons(payload.blockers),
+      nextPriorities: normalizeReasons(payload.nextPriorities),
+      overallStatus: normalizeOverall(payload.overallStatus),
+    }, full);
+    emit({
+      ok: true, kind, path: outPath, absolutePath: full, title,
+      commits: commits.length,
+      checklistTasks: checklistCompletion.reduce((n, g) => n + g.items.length, 0),
+    });
   }
 }
 
@@ -439,8 +556,16 @@ ${C.bold}COMMANDS${C.reset}
   ${C.cyan}worklog${C.reset}     Record after you work — get a PDF to fill in
   ${C.cyan}setup${C.reset}       Enter/replace your saved name and position
   ${C.cyan}whoami${C.reset}      Show the saved profile
-  ${C.cyan}context${C.reset}     Print this repo's git context + suggested tasks as JSON
+  ${C.cyan}context${C.reset}     Print this repo's git context + the day's cached checklist
+  ${C.cyan}import-checklist${C.reset}  Cache a checklist you wrote elsewhere, so a worklog can use it
+  ${C.cyan}history${C.reset}     List the cached checklists devlog can reconcile against
   ${C.cyan}help${C.reset}        Show this help
+
+${C.bold}CHECKLIST → WORKLOG${C.reset}
+  Every checklist is cached as JSON under ${C.dim}~/.config/devlog/history/${C.reset}. The worklog
+  reads that day's plan back and reconciles each task against it, so section 1
+  arrives filled in rather than as blank ruled lines. Rebuild an older worklog
+  with ${C.cyan}context --date 2026-07-10${C.reset}.
 
 ${C.bold}PROJECT CONTEXT (git)${C.reset}
   Run inside a git repo and devlog uses it automatically:
@@ -462,16 +587,22 @@ ${C.bold}NON-INTERACTIVE (for agents, scripts, CI)${C.reset}
   JSON payload and prints a JSON result. This is how the Claude Code plugin
   drives it. The payload can be inline, ${C.cyan}@a-file.json${C.reset}, or ${C.cyan}-${C.reset} for stdin.
 
-  devlog context
+  devlog context [--date YYYY-MM-DD]
   devlog whoami --json
   devlog setup --json '{"surname":"Doe","firstname":"John","position":"Dev"}'
   devlog checklist --json @plan.json
-  devlog worklog --json '{"sprint":"Sprint 4","notes":["Deploy blocked"]}'
+  devlog import-checklist --json @existing-plan.json
+  devlog worklog --json @reconciled.json
 
   Checklist payload keys: project, sprint, tasks[{task,priority}], goals[],
   deliverables[], notes[], name, position, out, force, noGit, date
   Worklog payload keys:   project, sprint, commits[], notes[], name, position,
-  out, force, noGit, date
+  out, force, noGit, date, checklistSource, overallStatus,
+  checklistCompletion[{group,items[{task,status,evidence}]}],
+  additionalTasks / notCompleted / blockers / nextPriorities [{task,reason}]
+
+  Task status is one of Completed / Partial / Not Done. The summary counts in
+  section 3 are derived from those statuses, never taken from the payload.
 
 ${C.bold}EXAMPLES${C.reset}
   devlog setup
@@ -485,14 +616,16 @@ async function main() {
 
   // Version first: `devlog --version` parses to an empty command, so checking
   // help before it would swallow the flag and print the help text instead.
-  if (args.version || args.v || cmd === "version") { log("devlog 2.3.0"); return; }
+  if (args.version || args.v || cmd === "version") { log("devlog 2.4.0"); return; }
   if (!cmd || cmd === "help" || args.help || args.h) { log(HELP); return; }
 
   // `--json` switches any command to non-interactive JSON in / JSON out.
   const json = "json" in args;
 
   try {
-    if (cmd === "context") runContext();
+    if (cmd === "context") runContext(args);
+    else if (cmd === "import-checklist") runImportChecklist(args);
+    else if (cmd === "history") runHistory();
     else if (cmd === "checklist") json ? await runJsonDocument("checklist", args) : await runChecklist(args);
     else if (cmd === "worklog") json ? await runJsonDocument("worklog", args) : await runWorklog(args);
     else if (cmd === "setup" || cmd === "init") {

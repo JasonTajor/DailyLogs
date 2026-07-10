@@ -1,6 +1,6 @@
 {
   "name": "devlog-cli",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Interactive developer checklist & worklog generator. Enter your name and tasks, get a clean PDF titled \"Surname, Firstname - Date\". A simple plan-before / record-after workflow for standups and sprints.",
   "keywords": [
     "checklist",
