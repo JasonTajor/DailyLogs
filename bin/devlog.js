@@ -371,6 +371,19 @@ function summarize(groups, additional) {
   };
 }
 
+// Hours for section 7. Free-form on purpose — "3", "3.5", "~2h" and "not
+// recorded" are all things a developer honestly writes on this line.
+const TIME_KEYS = ["planning", "development", "testing", "bugFixes", "meetings", "total"];
+function normalizeTimeSpent(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const out = {};
+  for (const k of TIME_KEYS) {
+    const v = String(input[k] ?? "").trim();
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
 function normalizeOverall(input) {
   const s = (input || "").toString().trim().toLowerCase();
   if (s.startsWith("on")) return "On Schedule";
@@ -560,6 +573,7 @@ async function runJsonDocument(kind, args) {
     const additionalTasks = normalizeReasons(payload.additionalTasks);
     const summary = summarize(checklistCompletion, additionalTasks);
     const filled = prefillWorklog(payload, checklistCompletion, summary, ctx);
+    const timeSpent = normalizeTimeSpent(payload.timeSpent);
     await renderWorklog({
       ...common,
       commits,
@@ -568,24 +582,30 @@ async function runJsonDocument(kind, args) {
       checklistSource: String(payload.checklistSource || "").trim(),
       additionalTasks,
       summary,
+      timeSpent,
       ...filled,
     }, full);
     // Which numbered sections actually made it onto the page, in order.
     const ALL = ["Checklist Completion", "Additional Tasks Completed", "Summary of Work Completed",
-      "Tasks Not Completed", "Blockers", "Next Priorities", "Overall Status", "Notes"];
-    const withContent = [
+      "Tasks Not Completed", "Blockers", "Next Priorities", "Time Spent", "Overall Status", "Notes"];
+    // Sections the caller actually said something in. Time Spent is excluded on
+    // purpose: it prints either way, so counting it here would mean a worklog
+    // with nothing in it but blank hour-rules never looked blank.
+    const authored = [
       checklistCompletion.length && ALL[0],
       additionalTasks.length && ALL[1],
       summary && ALL[2],
       filled.notCompleted.length && ALL[3],
       filled.blockers.length && ALL[4],
       filled.nextPriorities.length && ALL[5],
-      filled.overallStatus && ALL[6],
-      filled.notes.length && ALL[7],
+      filled.overallStatus && ALL[7],
+      filled.notes.length && ALL[8],
     ].filter(Boolean);
     // With nothing to say anywhere, the renderer falls back to the blank form
     // and prints every section as ruled lines. Report what is on the page.
-    const isBlank = !commits.length && !withContent.length;
+    const isBlank = !commits.length && !Object.keys(timeSpent).length && !authored.length;
+    // Time Spent always prints: blank rules are the section working as intended.
+    const withContent = ALL.filter((s) => s === ALL[6] || authored.includes(s));
     const printed = isBlank ? ALL : withContent;
     emit({
       ok: true, kind, path: outPath, absolutePath: full, title,
@@ -671,7 +691,8 @@ ${C.bold}NON-INTERACTIVE (for agents, scripts, CI)${C.reset}
   Worklog payload keys:   project, sprint, commits[], notes[], name, position,
   out, force, noGit, date, checklistSource, overallStatus,
   checklistCompletion[{group,items[{task,status,evidence}]}],
-  additionalTasks / notCompleted / blockers / nextPriorities [{task,reason}]
+  additionalTasks / notCompleted / blockers / nextPriorities [{task,reason}],
+  timeSpent{planning,development,testing,bugFixes,meetings,total}
 
   Task status is one of Completed / Partial / Not Done. The summary counts in
   section 3 are derived from those statuses, never taken from the payload.
